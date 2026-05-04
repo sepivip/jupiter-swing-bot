@@ -1,0 +1,255 @@
+/**
+ * Jupiter Swing Trading Bot (PreStocks Edition)
+ * Built by Bella 💜 for Beka
+ */
+
+import { config } from './config.js';
+import { PriceMonitor } from './price-monitor.js';
+import { JupiterClient } from './jupiter-client.js';
+import { Strategy } from './strategy.js';
+import { Notifier } from './notifier.js';
+
+class SwingBot {
+  constructor() {
+    this.priceMonitor = new PriceMonitor();
+    this.strategy = new Strategy();
+    this.notifier = new Notifier();
+    this.jupiter = null;
+    this.running = false;
+    this.cycleCount = 0;
+    this.cachedBalances = null;
+    this.lastBalanceCheck = 0;
+  }
+
+  async initialize() {
+    console.log('🚀 Jupiter Swing Bot (PreStocks) starting...');
+    console.log(`📊 Strategy: Buy at -${config.buyDipPercent}%, Sell at +${config.sellPumpPercent}%`);
+    console.log(`💰 Position size: $${config.positionSizeUsdc} USDC`);
+    console.log(`🎯 Max positions: ${config.maxPositions}`);
+    console.log(`⏱️ Check interval: ${config.checkIntervalMs / 1000}s`);
+
+    // Initialize wallet
+    if (!config.walletPrivateKey || config.walletPrivateKey === 'your_private_key_here') {
+      console.error('❌ No wallet private key configured! Set WALLET_PRIVATE_KEY in .env');
+      process.exit(1);
+    }
+
+    this.jupiter = new JupiterClient(config.walletPrivateKey);
+    console.log(`👛 Wallet: ${this.jupiter.publicKey}`);
+
+    // Check balances (retry up to 3 times on rate limit)
+    let balances = { sol: 0, usdc: 0, tokens: [] };
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      balances = await this.jupiter.getAllBalances();
+      if (balances.sol > 0 || balances.usdc > 0) break;
+      console.log(`  ⏳ Balance check attempt ${attempt}/3 - retrying in ${attempt * 3}s...`);
+      await this.sleep(attempt * 3000);
+    }
+    console.log(`💵 SOL: ${balances.sol.toFixed(4)} | USDC: ${balances.usdc.toFixed(2)}`);
+
+    if (balances.usdc < config.positionSizeUsdc) {
+      console.warn(`⚠️ Low USDC balance ($${balances.usdc.toFixed(2)}) - may be RPC rate limit. Bot will still attempt trades.`);
+    }
+
+    // Test Jupiter connectivity
+    console.log('🔗 Testing Jupiter API...');
+    const testQuote = await this.jupiter.getQuote(
+      config.tokens.USDC,
+      config.watchlist[0]?.address,
+      1000000 // 1 USDC test
+    );
+    if (testQuote) {
+      console.log('✅ Jupiter routing confirmed!');
+    } else {
+      console.warn('⚠️ Jupiter test quote failed - swaps may not work');
+    }
+
+    // Log restored positions
+    const restored = this.strategy.getPositions();
+    if (restored.length > 0) {
+      console.log(`💾 Restored ${restored.length} position(s) from disk:`);
+      for (const pos of restored) {
+        console.log(`  📌 ${pos.symbol || pos.address} @ $${pos.entryPrice.toFixed(2)} (${new Date(pos.timestamp).toLocaleDateString()})`);
+      }
+    }
+
+    await this.notifier.send(`🤖 Jupiter Swing Bot started!\nWallet: ${this.jupiter.publicKey.slice(0, 8)}...\n💵 $${balances.usdc.toFixed(2)} USDC ready\n💾 ${restored.length} position(s) restored`);
+  }
+
+  async getCachedBalances(forceRefresh = false) {
+    const BALANCE_CACHE_MS = 5 * 60 * 1000; // 5 minutes
+    const now = Date.now();
+    if (!forceRefresh && this.cachedBalances && (now - this.lastBalanceCheck) < BALANCE_CACHE_MS) {
+      return this.cachedBalances;
+    }
+    try {
+      this.cachedBalances = await this.jupiter.getAllBalances();
+      this.lastBalanceCheck = now;
+    } catch (e) {
+      console.error(`  ⚠️ Balance fetch failed: ${e.message}`);
+      // Return stale cache if available
+      if (this.cachedBalances) return this.cachedBalances;
+      return { sol: 0, usdc: 0, tokens: [] };
+    }
+    return this.cachedBalances;
+  }
+
+  async runCycle() {
+    const enabledTokens = config.watchlist.filter(t => t.enabled);
+    
+    if (enabledTokens.length === 0) {
+      return;
+    }
+
+    this.cycleCount++;
+    console.log(`\n⏰ ${new Date().toISOString()} - Cycle #${this.cycleCount} — Checking ${enabledTokens.length} tokens...`);
+
+    for (let i = 0; i < enabledTokens.length; i++) {
+      const token = enabledTokens[i];
+      try {
+        // Space out API calls (300ms between each token)
+        if (i > 0) await this.sleep(300);
+
+        // Get price (with pool data for 24h changes)
+        const priceData = await this.priceMonitor.getTokenWithPool(token.address);
+        if (!priceData) {
+          console.log(`  ⚠️ ${token.symbol}: No price data`);
+          continue;
+        }
+
+        // Update history
+        const history = this.priceMonitor.updateHistory(priceData);
+
+        // Analyze
+        const analysis = this.strategy.analyze(priceData, history);
+        
+        console.log(`  ${token.symbol}: $${priceData.priceUsd.toFixed(2)} | ` +
+          `24h: ${priceData.priceChange24h > 0 ? '+' : ''}${priceData.priceChange24h.toFixed(2)}%`);
+
+        // Execute buy
+        if (analysis.buy.signal) {
+          await this.executeBuy(token, priceData, analysis.buy);
+        }
+
+        // Execute sell
+        if (analysis.sell.signal) {
+          await this.executeSell(token, priceData, analysis.sell);
+        }
+
+      } catch (error) {
+        console.error(`  ❌ ${token.symbol}: ${error.message}`);
+      }
+    }
+  }
+
+  async executeBuy(token, priceData, signal) {
+    console.log(`\n🟢 BUY SIGNAL: ${token.symbol} - ${signal.reason}`);
+
+    // Check USDC balance (use cache to avoid RPC spam, force refresh on buy signal)
+    const balances = await this.getCachedBalances(true);
+    const usdcBalance = balances.usdc;
+    const usdcAmount = Math.min(config.positionSizeUsdc, usdcBalance);
+    if (usdcAmount < 1) {
+      console.log(`  ⚠️ USDC too low: $${usdcBalance.toFixed(2)} (need at least $1)`);
+      return;
+    }
+    if (usdcAmount < config.positionSizeUsdc) {
+      console.log(`  💰 Using available USDC: $${usdcAmount.toFixed(2)} (target was $${config.positionSizeUsdc})`);
+    }
+
+    const amountIn = Math.floor(usdcAmount * 1e6); // USDC has 6 decimals
+
+    // Execute swap with retry + escalating slippage
+    const result = await this.jupiter.executeSwapWithRetry(
+      config.tokens.USDC,
+      token.address,
+      amountIn
+    );
+
+    if (result.success) {
+      const tokensOut = result.quote ? parseFloat(result.quote.outAmount) / 1e9 : 0;
+      this.strategy.openPosition(token.address, priceData.priceUsd, tokensOut, token.symbol);
+      await this.notifier.buyAlert(token.symbol, priceData.priceUsd, usdcAmount, signal.reason);
+      console.log(`  ✅ Bought! (slippage: ${result.slippageUsed / 100}%) TX: ${result.explorerUrl}`);
+    } else {
+      console.log(`  ❌ Swap failed: ${result.error}`);
+      await this.notifier.error(`Buy ${token.symbol} failed: ${result.error}`);
+    }
+  }
+
+  async executeSell(token, priceData, signal) {
+    console.log(`\n🔴 SELL SIGNAL: ${token.symbol} - ${signal.reason}`);
+
+    // Get token balance — do NOT close position if balance check fails
+    const balance = await this.jupiter.getBalance(token.address);
+    if (balance <= 0) {
+      console.log('  ⚠️ No tokens found on-chain — skipping sell (may be RPC error)');
+      // DO NOT close position here! Could be a false 0 from rate limiting.
+      return;
+    }
+
+    const amountIn = Math.floor(balance * 1e9); // Most tokens have 9 decimals
+
+    // Execute swap with retry + escalating slippage
+    const result = await this.jupiter.executeSwapWithRetry(
+      token.address,
+      config.tokens.USDC,
+      amountIn
+    );
+
+    if (result.success) {
+      const usdcOut = result.quote ? parseFloat(result.quote.outAmount) / 1e6 : 0;
+      const position = this.strategy.closePosition(token.address, priceData.priceUsd, token.symbol);
+      const costBasis = position ? position.entryPrice * position.amount : config.positionSizeUsdc;
+      const profit = usdcOut - costBasis;
+      await this.notifier.sellAlert(token.symbol, priceData.priceUsd, profit, signal.reason);
+      console.log(`  ✅ Sold! (slippage: ${result.slippageUsed / 100}%) P/L: $${profit.toFixed(2)} | TX: ${result.explorerUrl}`);
+    } else {
+      console.log(`  ❌ Swap failed: ${result.error}`);
+      await this.notifier.error(`Sell ${token.symbol} failed: ${result.error}`);
+    }
+  }
+
+  async start() {
+    await this.initialize();
+    this.running = true;
+
+    console.log('\n🏃 Bot running! Press Ctrl+C to stop.\n');
+
+    // Main loop
+    while (this.running) {
+      try {
+        await this.runCycle();
+      } catch (error) {
+        console.error('Cycle error:', error.message);
+        await this.notifier.error(error.message);
+      }
+
+      // Check if it's time for a 6-hour report
+      try {
+        await this.notifier.checkAndSendReport(this.strategy, this.priceMonitor, this.jupiter);
+      } catch (error) {
+        console.error('Report error:', error.message);
+      }
+
+      await this.sleep(config.checkIntervalMs);
+    }
+  }
+
+  stop() {
+    this.running = false;
+    console.log('\n🛑 Bot stopped.');
+  }
+
+  sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+}
+
+// Start the bot
+const bot = new SwingBot();
+
+process.on('SIGINT', () => bot.stop());
+process.on('SIGTERM', () => bot.stop());
+
+bot.start().catch(console.error);

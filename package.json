@@ -1,0 +1,26 @@
+{
+  "name": "jupiter-swing-bot",
+  "version": "1.0.0",
+  "description": "Automated swing trading bot for Jupiter DEX",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js"
+  },
+  "dependencies": {
+    "@meteora-ag/dlmm": "^1.9.3",
+    "@solana/web3.js": "^1.95.0",
+    "bs58": "^5.0.0",
+    "dotenv": "^16.4.0",
+    "node-fetch": "^3.3.0"
+  },
+  "keywords": [
+    "solana",
+    "jupiter",
+    "trading",
+    "swing"
+  ],
+  "author": "Bella & Beka",
+  "license": "MIT"
+}
