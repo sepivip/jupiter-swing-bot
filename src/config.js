@@ -42,6 +42,7 @@ export const config = {
   walletPrivateKey: resolvedPrivateKey,
   walletPublicKey: resolvedPublicKey,
   rpcUrl: process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com',
+  rpcUrlFallback: (process.env.SOLANA_RPC_URL_FALLBACK || '').trim() || null,
 
   // Telegram alerts
   telegram: {

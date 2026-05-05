@@ -10,12 +10,38 @@ const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ
 const TOKEN_2022_PROGRAM_ID = new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb');
 const TOKEN_PROGRAMS = [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID];
 
+function isRetryableRpcError(err) {
+  const msg = (err && err.message) || '';
+  return /429|too many|rate.?limit|timeout|fetch failed|ECONNRESET|ETIMEDOUT|503|502/i.test(msg);
+}
+
 export class JupiterClient {
   constructor(privateKey) {
     this.connection = new Connection(config.rpcUrl, 'confirmed');
+    this.fallbackConnection = config.rpcUrlFallback
+      ? new Connection(config.rpcUrlFallback, 'confirmed')
+      : null;
     this.wallet = Keypair.fromSecretKey(bs58.decode(privateKey));
     this.jupiterApi = config.jupiterApiUrl;
     this._decimalsCache = new Map();
+  }
+
+  /**
+   * Run a read-only RPC operation against the primary connection; on a
+   * retryable failure (429, 5xx, network) fall through to the fallback.
+   * Writes (sendRawTransaction etc.) intentionally do NOT use this — running
+   * them on multiple endpoints risks double-broadcast.
+   */
+  async _read(operation) {
+    try {
+      return await operation(this.connection);
+    } catch (err) {
+      if (this.fallbackConnection && isRetryableRpcError(err)) {
+        console.warn(`  ⚠️ Primary RPC failed (${err.message}); falling back.`);
+        return await operation(this.fallbackConnection);
+      }
+      throw err;
+    }
   }
 
   get publicKey() {
@@ -155,11 +181,9 @@ export class JupiterClient {
    * SPL Token program and Token-2022. Returns null if no account exists yet.
    */
   async getTokenAccount(tokenMint) {
-    const mintPubkey = new PublicKey(tokenMint);
     for (const programId of TOKEN_PROGRAMS) {
-      const accounts = await this.connection.getParsedTokenAccountsByOwner(
-        this.wallet.publicKey,
-        { programId }
+      const accounts = await this._read((conn) =>
+        conn.getParsedTokenAccountsByOwner(this.wallet.publicKey, { programId })
       );
       const match = accounts.value.find(
         (a) => a.account.data.parsed.info.mint === tokenMint
@@ -187,7 +211,9 @@ export class JupiterClient {
     if (this._decimalsCache.has(tokenMint)) return this._decimalsCache.get(tokenMint);
     const account = await this.getTokenAccount(tokenMint);
     if (account) return account.decimals;
-    const mintInfo = await this.connection.getParsedAccountInfo(new PublicKey(tokenMint));
+    const mintInfo = await this._read((conn) =>
+      conn.getParsedAccountInfo(new PublicKey(tokenMint))
+    );
     const decimals = mintInfo.value?.data?.parsed?.info?.decimals;
     if (decimals === undefined) throw new Error(`Could not read decimals for ${tokenMint}`);
     this._decimalsCache.set(tokenMint, decimals);
@@ -197,7 +223,7 @@ export class JupiterClient {
   async getBalance(tokenMint) {
     try {
       if (tokenMint === config.tokens.SOL) {
-        const balance = await this.connection.getBalance(this.wallet.publicKey);
+        const balance = await this._read((conn) => conn.getBalance(this.wallet.publicKey));
         return balance / 1e9;
       }
       const account = await this.getTokenAccount(tokenMint);
@@ -215,9 +241,8 @@ export class JupiterClient {
 
       const tokens = [];
       for (const programId of TOKEN_PROGRAMS) {
-        const accounts = await this.connection.getParsedTokenAccountsByOwner(
-          this.wallet.publicKey,
-          { programId }
+        const accounts = await this._read((conn) =>
+          conn.getParsedTokenAccountsByOwner(this.wallet.publicKey, { programId })
         );
         for (const acc of accounts.value) {
           const info = acc.account.data.parsed.info;
