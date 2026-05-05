@@ -69,6 +69,14 @@ export class Notifier {
 
   async buyAlert(token, price, amount, reason) {
     console.log(`🟢 BUY ${token} @ $${price.toFixed(2)} for $${amount.toFixed(2)} — ${reason}`);
+
+    await this._sendTelegram(
+      `🟢 <b>BOUGHT ${token}</b>\n` +
+      `Price: $${price.toFixed(2)}\n` +
+      `Amount: $${amount.toFixed(2)}\n` +
+      `Reason: ${reason}`
+    );
+
     this._queueEvent('BUY', { token, price, amount, reason });
   }
 
@@ -89,6 +97,7 @@ export class Notifier {
 
   async error(message) {
     console.error(`❌ ${message}`);
+    await this._sendTelegram(`❌ <b>Error</b>\n${message}`);
     this._queueEvent('ERROR', { message });
   }
 

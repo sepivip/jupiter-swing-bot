@@ -1,4 +1,26 @@
 import 'dotenv/config';
+import bs58 from 'bs58';
+import { Keypair } from '@solana/web3.js';
+
+function resolvePrivateKey() {
+  const raw = process.env.WALLET_PRIVATE_KEY;
+  if (!raw || !raw.trim() || raw === 'your_private_key_here') {
+    return { base58: null, pubkey: null };
+  }
+  const trimmed = raw.trim();
+  const secret = trimmed.startsWith('[')
+    ? Uint8Array.from(JSON.parse(trimmed))
+    : bs58.decode(trimmed);
+
+  const derived = Keypair.fromSecretKey(secret).publicKey.toBase58();
+  const declared = (process.env.WALLET_PUBLIC_KEY || '').trim();
+  if (declared && declared !== derived) {
+    console.warn(`⚠️ WALLET_PUBLIC_KEY (${declared}) does not match key derived from WALLET_PRIVATE_KEY (${derived})`);
+  }
+  return { base58: bs58.encode(secret), pubkey: derived };
+}
+
+const { base58: resolvedPrivateKey, pubkey: resolvedPublicKey } = resolvePrivateKey();
 
 function parseWatchlist() {
   const raw = process.env.WATCHLIST;
@@ -16,8 +38,9 @@ function parseWatchlist() {
 }
 
 export const config = {
-  // Wallet
-  walletPrivateKey: process.env.WALLET_PRIVATE_KEY,
+  // Wallet — accepts base58 string, JSON array, or WALLET_KEYPAIR_PATH (resolved in resolvePrivateKey)
+  walletPrivateKey: resolvedPrivateKey,
+  walletPublicKey: resolvedPublicKey,
   rpcUrl: process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com',
 
   // Telegram alerts
@@ -30,6 +53,11 @@ export const config = {
   checkIntervalMs: parseInt(process.env.CHECK_INTERVAL_MS) || 90000,
   buyDipPercent: parseFloat(process.env.BUY_DIP_PERCENT) || 15,
   sellPumpPercent: parseFloat(process.env.SELL_PUMP_PERCENT) || 30,
+  // Magnitude of acceptable loss before forced exit (positive number, %)
+  stopLossPercent: parseFloat(process.env.STOP_LOSS_PERCENT) || 30,
+  // Re-buy cooldown after a sell. Asymmetric: profit exits short, stop-loss exits long.
+  rebuyCooldownProfitHours: parseFloat(process.env.REBUY_COOLDOWN_PROFIT_HOURS) || 2,
+  rebuyCooldownStoplossHours: parseFloat(process.env.REBUY_COOLDOWN_STOPLOSS_HOURS) || 24,
   positionSizeUsdc: parseFloat(process.env.POSITION_SIZE_USDC) || 100,
   maxPositions: parseInt(process.env.MAX_POSITIONS) || 5,
 

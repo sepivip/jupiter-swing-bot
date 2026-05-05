@@ -3,12 +3,14 @@
  */
 
 import { config } from './config.js';
-import { loadPositions, savePositions, recordTrade } from './persistence.js';
+import { loadPositions, savePositions, recordTrade, loadCooldowns, saveCooldowns } from './persistence.js';
 
 export class Strategy {
   constructor() {
     // Load positions from disk (survives restarts!)
     this.positions = loadPositions();
+    // Re-buy cooldowns by token address — survive restarts so a crash doesn't bypass the safety
+    this.cooldowns = loadCooldowns();
   }
 
   /**
@@ -25,6 +27,13 @@ export class Strategy {
     // Max positions reached?
     if (this.positions.size >= config.maxPositions) {
       return { signal: false, reason: 'Max positions reached' };
+    }
+
+    // Re-buy cooldown still active?
+    const cd = this.cooldowns.get(priceData.address);
+    if (cd && cd.until > Date.now()) {
+      const minsLeft = Math.ceil((cd.until - Date.now()) / 60000);
+      return { signal: false, reason: `Cooldown ${minsLeft}m remaining (${cd.source})` };
     }
 
     // Method 1: Calculate dip from our observed 24h high
@@ -73,9 +82,9 @@ export class Strategy {
       };
     }
 
-    // Optional: stop loss at -X%
-    const stopLossPercent = -30; // Configurable
-    if (gainPercent <= stopLossPercent) {
+    // Stop loss — magnitude in config (positive %), compare against negative gain
+    const stopLossThreshold = -Math.abs(config.stopLossPercent);
+    if (gainPercent <= stopLossThreshold) {
       return {
         signal: true,
         reason: `Stop loss triggered: ${gainPercent.toFixed(2)}%`,
@@ -117,9 +126,10 @@ export class Strategy {
   }
 
   /**
-   * Close a position (persisted to disk)
+   * Close a position (persisted to disk). Sets a re-buy cooldown — short for
+   * profit exits, long for stop-loss exits.
    */
-  closePosition(tokenAddress, exitPrice = null, symbol = null) {
+  closePosition(tokenAddress, exitPrice = null, symbol = null, opts = {}) {
     const position = this.positions.get(tokenAddress);
     this.positions.delete(tokenAddress);
     savePositions(this.positions);
@@ -136,6 +146,18 @@ export class Strategy {
         profit,
       });
     }
+
+    const isStopLoss = opts.isStopLoss === true;
+    const hours = isStopLoss ? config.rebuyCooldownStoplossHours : config.rebuyCooldownProfitHours;
+    if (hours > 0) {
+      this.cooldowns.set(tokenAddress, {
+        until: Date.now() + hours * 60 * 60 * 1000,
+        source: isStopLoss ? 'stoploss' : 'profit',
+      });
+      saveCooldowns(this.cooldowns);
+      console.log(`⏳ Re-buy cooldown set: ${symbol || tokenAddress} for ${hours}h (${isStopLoss ? 'stoploss' : 'profit'})`);
+    }
+
     console.log(`📉 Closed position: ${symbol || tokenAddress} (saved to disk)`);
     return position;
   }

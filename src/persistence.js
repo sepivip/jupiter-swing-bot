@@ -15,6 +15,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = join(__dirname, '..', 'data');
 const POSITIONS_FILE = join(DATA_DIR, 'positions.json');
 const TRADES_FILE = join(DATA_DIR, 'trades.json');
+const COOLDOWNS_FILE = join(DATA_DIR, 'cooldowns.json');
 
 function ensureDataDir() {
   if (!existsSync(DATA_DIR)) {
@@ -104,4 +105,29 @@ export function recordTrade(trade) {
  */
 export function getTradeHistory() {
   return safeRead(TRADES_FILE, []);
+}
+
+/**
+ * Load re-buy cooldowns. Drops entries whose `until` timestamp has passed.
+ * @returns {Map<string, {until: number, source: 'profit'|'stoploss'}>}
+ */
+export function loadCooldowns() {
+  const data = safeRead(COOLDOWNS_FILE, {});
+  const map = new Map();
+  const now = Date.now();
+  for (const [address, c] of Object.entries(data)) {
+    if (c && typeof c.until === 'number' && c.until > now) {
+      map.set(address, c);
+    }
+  }
+  return map;
+}
+
+/**
+ * @param {Map<string, object>} cooldowns
+ */
+export function saveCooldowns(cooldowns) {
+  const obj = {};
+  for (const [address, c] of cooldowns.entries()) obj[address] = c;
+  safeWrite(COOLDOWNS_FILE, obj);
 }
