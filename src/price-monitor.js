@@ -204,6 +204,22 @@ export class PriceMonitor {
     return this.priceHistory.get(tokenAddress);
   }
 
+  /**
+   * Wipe the rolling 24h window so the next dip is measured against a fresh
+   * high formed *after* this call — used when a position closes, to avoid
+   * re-entering against a stale pre-sell peak.
+   */
+  resetHistory(tokenAddress) {
+    const history = this.priceHistory.get(tokenAddress);
+    if (!history) return;
+    const seed = history.current ?? history.high24h ?? 0;
+    history.prices = [];
+    history.high24h = seed;
+    history.low24h = seed;
+    history.entryPrice = null;
+    this.priceHistory.set(tokenAddress, history);
+  }
+
   setEntryPrice(tokenAddress, price) {
     const history = this.priceHistory.get(tokenAddress);
     if (history) {

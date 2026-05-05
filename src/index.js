@@ -167,7 +167,8 @@ class SwingBot {
     );
 
     if (result.success) {
-      const tokensOut = result.quote ? parseFloat(result.quote.outAmount) / 1e9 : 0;
+      const decimals = await this.jupiter.getDecimals(token.address);
+      const tokensOut = result.quote ? parseFloat(result.quote.outAmount) / Math.pow(10, decimals) : 0;
       this.strategy.openPosition(token.address, priceData.priceUsd, tokensOut, token.symbol);
       await this.notifier.buyAlert(token.symbol, priceData.priceUsd, usdcAmount, signal.reason);
       console.log(`  ✅ Bought! (slippage: ${result.slippageUsed / 100}%) TX: ${result.explorerUrl}`);
@@ -180,15 +181,17 @@ class SwingBot {
   async executeSell(token, priceData, signal) {
     console.log(`\n🔴 SELL SIGNAL: ${token.symbol} - ${signal.reason}`);
 
-    // Get token balance — do NOT close position if balance check fails
-    const balance = await this.jupiter.getBalance(token.address);
-    if (balance <= 0) {
+    // Get token account — do NOT close position if balance check fails
+    const account = await this.jupiter.getTokenAccount(token.address);
+    if (!account || account.uiAmount <= 0) {
       console.log('  ⚠️ No tokens found on-chain — skipping sell (may be RPC error)');
       // DO NOT close position here! Could be a false 0 from rate limiting.
       return;
     }
 
-    const amountIn = Math.floor(balance * 1e9); // Most tokens have 9 decimals
+    // rawAmount is the raw on-chain integer (string) — use it directly so we
+    // never mis-size the swap due to decimals assumptions.
+    const amountIn = account.rawAmount;
 
     // Execute swap with retry + escalating slippage
     const result = await this.jupiter.executeSwapWithRetry(
@@ -199,7 +202,13 @@ class SwingBot {
 
     if (result.success) {
       const usdcOut = result.quote ? parseFloat(result.quote.outAmount) / 1e6 : 0;
-      const position = this.strategy.closePosition(token.address, priceData.priceUsd, token.symbol);
+      const position = this.strategy.closePosition(
+        token.address,
+        priceData.priceUsd,
+        token.symbol,
+        { isStopLoss: !!signal.isStopLoss }
+      );
+      this.priceMonitor.resetHistory(token.address);
       const costBasis = position ? position.entryPrice * position.amount : config.positionSizeUsdc;
       const profit = usdcOut - costBasis;
       await this.notifier.sellAlert(token.symbol, priceData.priceUsd, profit, signal.reason);

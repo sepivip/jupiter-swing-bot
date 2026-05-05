@@ -2,15 +2,46 @@
  * Jupiter Client - Handles token swaps via Jupiter Aggregator
  */
 
-import { Connection, Keypair, VersionedTransaction } from '@solana/web3.js';
+import { Connection, Keypair, PublicKey, VersionedTransaction } from '@solana/web3.js';
 import bs58 from 'bs58';
 import { config } from './config.js';
+
+const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+const TOKEN_2022_PROGRAM_ID = new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb');
+const TOKEN_PROGRAMS = [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID];
+
+function isRetryableRpcError(err) {
+  const msg = (err && err.message) || '';
+  return /429|too many|rate.?limit|timeout|fetch failed|ECONNRESET|ETIMEDOUT|503|502/i.test(msg);
+}
 
 export class JupiterClient {
   constructor(privateKey) {
     this.connection = new Connection(config.rpcUrl, 'confirmed');
+    this.fallbackConnection = config.rpcUrlFallback
+      ? new Connection(config.rpcUrlFallback, 'confirmed')
+      : null;
     this.wallet = Keypair.fromSecretKey(bs58.decode(privateKey));
     this.jupiterApi = config.jupiterApiUrl;
+    this._decimalsCache = new Map();
+  }
+
+  /**
+   * Run a read-only RPC operation against the primary connection; on a
+   * retryable failure (429, 5xx, network) fall through to the fallback.
+   * Writes (sendRawTransaction etc.) intentionally do NOT use this — running
+   * them on multiple endpoints risks double-broadcast.
+   */
+  async _read(operation) {
+    try {
+      return await operation(this.connection);
+    } catch (err) {
+      if (this.fallbackConnection && isRetryableRpcError(err)) {
+        console.warn(`  ⚠️ Primary RPC failed (${err.message}); falling back.`);
+        return await operation(this.fallbackConnection);
+      }
+      throw err;
+    }
   }
 
   get publicKey() {
@@ -145,22 +176,58 @@ export class JupiterClient {
     return { success: false, error: `Failed after ${maxRetries} attempts (max slippage ${maxSlippage / 100}%)`, quote: null };
   }
 
+  /**
+   * Fetch the user's token account for a given mint, checking both the legacy
+   * SPL Token program and Token-2022. Returns null if no account exists yet.
+   */
+  async getTokenAccount(tokenMint) {
+    for (const programId of TOKEN_PROGRAMS) {
+      const accounts = await this._read((conn) =>
+        conn.getParsedTokenAccountsByOwner(this.wallet.publicKey, { programId })
+      );
+      const match = accounts.value.find(
+        (a) => a.account.data.parsed.info.mint === tokenMint
+      );
+      if (match) {
+        const info = match.account.data.parsed.info.tokenAmount;
+        const decimals = info.decimals;
+        this._decimalsCache.set(tokenMint, decimals);
+        return {
+          uiAmount: info.uiAmount || 0,
+          rawAmount: info.amount,
+          decimals,
+          programId: programId.toBase58(),
+        };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Get on-chain decimals for a mint. Caches the result. Falls back to
+   * reading the mint account when the user has no token account yet.
+   */
+  async getDecimals(tokenMint) {
+    if (this._decimalsCache.has(tokenMint)) return this._decimalsCache.get(tokenMint);
+    const account = await this.getTokenAccount(tokenMint);
+    if (account) return account.decimals;
+    const mintInfo = await this._read((conn) =>
+      conn.getParsedAccountInfo(new PublicKey(tokenMint))
+    );
+    const decimals = mintInfo.value?.data?.parsed?.info?.decimals;
+    if (decimals === undefined) throw new Error(`Could not read decimals for ${tokenMint}`);
+    this._decimalsCache.set(tokenMint, decimals);
+    return decimals;
+  }
+
   async getBalance(tokenMint) {
     try {
       if (tokenMint === config.tokens.SOL) {
-        const balance = await this.connection.getBalance(this.wallet.publicKey);
-        return balance / 1e9; // Convert lamports to SOL
+        const balance = await this._read((conn) => conn.getBalance(this.wallet.publicKey));
+        return balance / 1e9;
       }
-
-      // SPL token balance
-      const accounts = await this.connection.getParsedTokenAccountsByOwner(
-        this.wallet.publicKey,
-        { mint: new (await import('@solana/web3.js')).PublicKey(tokenMint) }
-      );
-
-      if (accounts.value.length === 0) return 0;
-
-      return accounts.value[0].account.data.parsed.info.tokenAmount.uiAmount;
+      const account = await this.getTokenAccount(tokenMint);
+      return account ? account.uiAmount : 0;
     } catch (error) {
       console.error('Balance error:', error.message);
       return 0;
@@ -172,18 +239,23 @@ export class JupiterClient {
       const solBalance = await this.getBalance(config.tokens.SOL);
       const usdcBalance = await this.getBalance(config.tokens.USDC);
 
-      const tokenAccounts = await this.connection.getParsedTokenAccountsByOwner(
-        this.wallet.publicKey,
-        { programId: new (await import('@solana/web3.js')).PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA') }
-      );
-
-      const tokens = tokenAccounts.value
-        .map(acc => ({
-          mint: acc.account.data.parsed.info.mint,
-          balance: acc.account.data.parsed.info.tokenAmount.uiAmount,
-          decimals: acc.account.data.parsed.info.tokenAmount.decimals,
-        }))
-        .filter(t => t.balance > 0);
+      const tokens = [];
+      for (const programId of TOKEN_PROGRAMS) {
+        const accounts = await this._read((conn) =>
+          conn.getParsedTokenAccountsByOwner(this.wallet.publicKey, { programId })
+        );
+        for (const acc of accounts.value) {
+          const info = acc.account.data.parsed.info;
+          const balance = info.tokenAmount.uiAmount;
+          if (balance > 0) {
+            tokens.push({
+              mint: info.mint,
+              balance,
+              decimals: info.tokenAmount.decimals,
+            });
+          }
+        }
+      }
 
       return { sol: solBalance, usdc: usdcBalance, tokens };
     } catch (error) {
