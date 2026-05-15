@@ -61,6 +61,10 @@ export const config = {
   rebuyCooldownStoplossHours: parseFloat(process.env.REBUY_COOLDOWN_STOPLOSS_HOURS) || 24,
   positionSizeUsdc: parseFloat(process.env.POSITION_SIZE_USDC) || 100,
   maxPositions: parseInt(process.env.MAX_POSITIONS) || 5,
+  // Hard cap on TOTAL USDC deployed across all open positions (cost basis).
+  // 0 = unlimited. With $100 wallet and this set to 100, the bot can never
+  // risk more than $100 across all positions combined.
+  maxDeployedUsdc: parseFloat(process.env.MAX_DEPLOYED_USDC) || 0,
 
   // Optional: ROI/APY tracking in 6-hour reports
   // Leave both blank to skip ROI/APY (portfolio value still shown)

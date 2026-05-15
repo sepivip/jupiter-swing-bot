@@ -62,6 +62,14 @@ npm install
 npm start
 ```
 
+**Dev mode (auto-restart on source edits — requires Node 22+):**
+
+```bash
+npm run dev
+```
+
+This watches `src/` and restarts the bot whenever you save a `.js` file. Use this while iterating on the code; use `npm start` for production runs.
+
 ## Configuration
 
 | Setting | Default | Description |
@@ -77,8 +85,28 @@ npm start
 - ✅ Price monitoring via DexScreener
 - ✅ Automatic swaps via Jupiter
 - ✅ Telegram notifications
+- ✅ Telegram commands (control the bot from your phone)
 - ✅ Stop loss protection
 - ✅ Multi-token watchlist
+
+## Telegram Commands
+
+Once `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are set, send these to your bot:
+
+| Command | What it does |
+|---------|---|
+| `/help` | List commands |
+| `/status` | Portfolio + positions + live P&L |
+| `/balance` | Wallet SOL / USDC |
+| `/positions` | Open positions with live P&L |
+| `/prices` | Current watchlist prices |
+| `/report` | Force a 6h-style report now |
+| `/trades` | Last 10 trades |
+| `/pause` | Stop new buys & sells |
+| `/resume` | Resume trading |
+| `/sell SYMBOL` | Force-sell a position (e.g. `/sell BONK`) |
+
+Only the chat ID in `TELEGRAM_CHAT_ID` is honored — other users sending commands are ignored.
 
 ## Disclaimer
 

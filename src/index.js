@@ -8,6 +8,7 @@ import { PriceMonitor } from './price-monitor.js';
 import { JupiterClient } from './jupiter-client.js';
 import { Strategy } from './strategy.js';
 import { Notifier } from './notifier.js';
+import { TelegramCommands } from './telegram-commands.js';
 
 class SwingBot {
   constructor() {
@@ -15,7 +16,9 @@ class SwingBot {
     this.strategy = new Strategy();
     this.notifier = new Notifier();
     this.jupiter = null;
+    this.commands = null;
     this.running = false;
+    this.paused = false;
     this.cycleCount = 0;
     this.cachedBalances = null;
     this.lastBalanceCheck = 0;
@@ -73,7 +76,17 @@ class SwingBot {
       }
     }
 
-    await this.notifier.send(`🤖 Jupiter Swing Bot started!\nWallet: ${this.jupiter.publicKey.slice(0, 8)}...\n💵 $${balances.usdc.toFixed(2)} USDC ready\n💾 ${restored.length} position(s) restored`);
+    await this.notifier.send(`🤖 Jupiter Swing Bot started!\nWallet: ${this.jupiter.publicKey.slice(0, 8)}...\n💵 $${balances.usdc.toFixed(2)} USDC ready\n💾 ${restored.length} position(s) restored\n\nSend /help for commands.`);
+
+    // Start Telegram command listener (polling — no webhook needed)
+    this.commands = new TelegramCommands({
+      bot: this,
+      strategy: this.strategy,
+      priceMonitor: this.priceMonitor,
+      jupiter: this.jupiter,
+      notifier: this.notifier,
+    });
+    this.commands.start();
   }
 
   async getCachedBalances(forceRefresh = false) {
@@ -126,13 +139,13 @@ class SwingBot {
         console.log(`  ${token.symbol}: $${priceData.priceUsd.toFixed(2)} | ` +
           `24h: ${priceData.priceChange24h > 0 ? '+' : ''}${priceData.priceChange24h.toFixed(2)}%`);
 
-        // Execute buy
-        if (analysis.buy.signal) {
+        // Execute buy (skip when paused)
+        if (analysis.buy.signal && !this.paused) {
           await this.executeBuy(token, priceData, analysis.buy);
         }
 
-        // Execute sell
-        if (analysis.sell.signal) {
+        // Execute sell (skip auto-sell when paused; /sell still works manually)
+        if (analysis.sell.signal && !this.paused) {
           await this.executeSell(token, priceData, analysis.sell);
         }
 
@@ -148,7 +161,25 @@ class SwingBot {
     // Check USDC balance (use cache to avoid RPC spam, force refresh on buy signal)
     const balances = await this.getCachedBalances(true);
     const usdcBalance = balances.usdc;
-    const usdcAmount = Math.min(config.positionSizeUsdc, usdcBalance);
+    let usdcAmount = Math.min(config.positionSizeUsdc, usdcBalance);
+
+    // Hard cap: total USDC deployed across open positions (cost basis)
+    if (config.maxDeployedUsdc > 0) {
+      const deployed = this.strategy.getPositions().reduce(
+        (sum, p) => sum + p.entryPrice * p.amount,
+        0
+      );
+      const headroom = config.maxDeployedUsdc - deployed;
+      if (headroom <= 0) {
+        console.log(`  ⚠️ Total cap reached: $${deployed.toFixed(2)} / $${config.maxDeployedUsdc} deployed — skipping buy`);
+        return;
+      }
+      if (usdcAmount > headroom) {
+        console.log(`  💰 Trimming to $${headroom.toFixed(2)} to stay under $${config.maxDeployedUsdc} total cap`);
+        usdcAmount = headroom;
+      }
+    }
+
     if (usdcAmount < 1) {
       console.log(`  ⚠️ USDC too low: $${usdcBalance.toFixed(2)} (need at least $1)`);
       return;
@@ -247,6 +278,7 @@ class SwingBot {
 
   stop() {
     this.running = false;
+    if (this.commands) this.commands.stop();
     console.log('\n🛑 Bot stopped.');
   }
 
