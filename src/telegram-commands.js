@@ -190,12 +190,50 @@ export class TelegramCommands {
 
   async _balance() {
     const b = await this.jupiter.getAllBalances();
-    return (
-      `<b>💰 Wallet</b>\n` +
-      `<code>${this.jupiter.publicKey}</code>\n\n` +
-      `SOL: ${b.sol.toFixed(4)}\n` +
-      `USDC: $${b.usdc.toFixed(2)}`
+    let msg = `<b>💰 Wallet</b>\n`;
+    msg += `<code>${this.jupiter.publicKey}</code>\n\n`;
+    msg += `SOL: ${b.sol.toFixed(4)}\n`;
+    msg += `USDC: $${b.usdc.toFixed(2)}\n`;
+
+    // Skip USDC (shown above) and zero balances
+    const tokens = (b.tokens || []).filter(
+      (t) => t.mint !== config.tokens.USDC && t.balance > 0
     );
+    if (tokens.length === 0) {
+      msg += `\n<i>No other tokens held.</i>`;
+      return msg;
+    }
+
+    // Resolve symbol + live price in parallel
+    const enriched = await Promise.all(
+      tokens.map(async (t) => {
+        const wl = config.watchlist.find((w) => w.address === t.mint);
+        const symbol = wl?.symbol || t.mint.slice(0, 8);
+        let price = null;
+        try {
+          const pd = await this.priceMonitor.getTokenWithPool(t.mint);
+          if (pd) price = pd.priceUsd;
+        } catch {
+          /* price optional */
+        }
+        return { symbol, balance: t.balance, price };
+      })
+    );
+
+    msg += `\n<b>🪙 Tokens (${enriched.length}):</b>\n`;
+    let totalUsd = 0;
+    for (const t of enriched) {
+      if (t.price != null) {
+        const value = t.balance * t.price;
+        totalUsd += value;
+        msg += `${t.symbol}: ${t.balance.toFixed(4)} × $${fmtPrice(t.price)} = <b>$${value.toFixed(2)}</b>\n`;
+      } else {
+        msg += `${t.symbol}: ${t.balance.toFixed(4)} <i>(no price)</i>\n`;
+      }
+    }
+    msg += `\n<i>Tokens total: $${totalUsd.toFixed(2)}</i>`;
+    msg += `\n<i>Wallet total: $${(b.usdc + totalUsd).toFixed(2)} (USDC + tokens)</i>`;
+    return msg;
   }
 
   async _status() {
