@@ -8,18 +8,10 @@
 
 import { config } from './config.js';
 import { getTradeHistory } from './persistence.js';
+import { fmtPrice } from './format.js';
 
 const POLL_TIMEOUT_SECONDS = 25;
 const ERROR_BACKOFF_MS = 5000;
-
-// Smart price formatter — stocks/SOL get 2 decimals, micro-cap memes get more
-function fmtPrice(p) {
-  if (!isFinite(p) || p <= 0) return '0';
-  if (p >= 1) return p.toFixed(2);
-  if (p >= 0.01) return p.toFixed(4);
-  if (p >= 0.0001) return p.toFixed(6);
-  return p.toFixed(8);
-}
 
 export class TelegramCommands {
   constructor({ bot, strategy, priceMonitor, jupiter, notifier }) {

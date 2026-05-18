@@ -3,6 +3,7 @@
  */
 
 import { config } from './config.js';
+import { fmtPrice } from './format.js';
 
 export class Notifier {
   constructor() {
@@ -160,26 +161,38 @@ export class Notifier {
       msg += `📈 <b>Portfolio:</b> ~$${portfolioValue.toFixed(2)}\n\n`;
     }
 
-    // Positions with current P&L
+    // Positions with current P&L (quantity, value, dollar P&L)
     if (positions.length > 0) {
       msg += `📊 <b>Positions (${positions.length}):</b>\n`;
+      let totalCost = 0;
+      let totalValue = 0;
       for (const pos of positions) {
         const token = config.watchlist.find(t => t.address === pos.address);
-        const symbol = token?.symbol || pos.address.slice(0, 8);
+        const symbol = token?.symbol || pos.symbol || pos.address.slice(0, 8);
+        const cost = pos.entryPrice * pos.amount;
+        totalCost += cost;
         try {
           const priceData = await priceMonitor.getTokenWithPool(pos.address);
           if (priceData) {
+            const value = priceData.priceUsd * pos.amount;
+            const pnlUsd = value - cost;
             const pnlPct = ((priceData.priceUsd - pos.entryPrice) / pos.entryPrice) * 100;
             const arrow = pnlPct >= 0 ? '📈' : '📉';
-            msg += `${arrow} ${symbol}: $${priceData.priceUsd.toFixed(2)} (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%)\n`;
+            totalValue += value;
+            msg += `${arrow} <b>${symbol}</b>: ${pos.amount.toFixed(4)} × $${fmtPrice(priceData.priceUsd)} = <b>$${value.toFixed(2)}</b>\n`;
+            msg += `   ${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}% (${pnlUsd >= 0 ? '+' : ''}$${pnlUsd.toFixed(2)}) from $${fmtPrice(pos.entryPrice)}\n`;
           } else {
-            msg += `• ${symbol} — Entry: $${pos.entryPrice.toFixed(2)}\n`;
+            totalValue += cost; // fallback to cost basis when price unavailable
+            msg += `• <b>${symbol}</b>: ${pos.amount.toFixed(4)} @ entry $${fmtPrice(pos.entryPrice)} = $${cost.toFixed(2)} <i>(no price)</i>\n`;
           }
         } catch (e) {
-          msg += `• ${symbol} — Entry: $${pos.entryPrice.toFixed(2)}\n`;
+          totalValue += cost;
+          msg += `• <b>${symbol}</b>: ${pos.amount.toFixed(4)} @ entry $${fmtPrice(pos.entryPrice)} = $${cost.toFixed(2)} <i>(no price)</i>\n`;
         }
       }
-      msg += `\n`;
+      const pnlTot = totalValue - totalCost;
+      const pnlTotPct = totalCost > 0 ? (pnlTot / totalCost) * 100 : 0;
+      msg += `<i>Total: cost $${totalCost.toFixed(2)} → value $${totalValue.toFixed(2)} (${pnlTot >= 0 ? '+' : ''}$${pnlTot.toFixed(2)}, ${pnlTotPct >= 0 ? '+' : ''}${pnlTotPct.toFixed(2)}%)</i>\n\n`;
     } else {
       msg += `📊 No open positions\n\n`;
     }
