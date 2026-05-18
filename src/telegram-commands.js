@@ -32,7 +32,43 @@ export class TelegramCommands {
     }
     this.running = true;
     console.log('🎙️ Telegram commands enabled — try /help in your chat');
+    this._registerCommands(); // populates "/" autocomplete in the chat
     this._loop();
+  }
+
+  /**
+   * Tell Telegram the list of commands so typing "/" shows an autocomplete
+   * menu. Idempotent — called every startup so the menu stays in sync.
+   */
+  async _registerCommands() {
+    const commands = [
+      { command: 'help', description: 'List commands' },
+      { command: 'status', description: 'Portfolio + positions + P&L' },
+      { command: 'balance', description: 'Wallet SOL / USDC' },
+      { command: 'positions', description: 'Open positions with live P&L' },
+      { command: 'prices', description: 'Current watchlist prices' },
+      { command: 'report', description: 'Force a 6h report now' },
+      { command: 'trades', description: 'Last 10 trades' },
+      { command: 'pause', description: 'Stop new buys & sells' },
+      { command: 'resume', description: 'Resume trading' },
+      { command: 'sell', description: 'Force-sell a position (e.g. /sell BONK)' },
+    ];
+    try {
+      const url = `https://api.telegram.org/bot${config.telegram.botToken}/setMyCommands`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ commands }),
+      });
+      const data = await res.json();
+      if (data && data.ok) {
+        console.log('📋 Registered Telegram command autocomplete');
+      } else {
+        console.error('setMyCommands failed:', data && data.description);
+      }
+    } catch (err) {
+      console.error('setMyCommands error:', err.message);
+    }
   }
 
   stop() {
